@@ -7,6 +7,9 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
+#include "TorchComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "BrainComponent.h"
 
 AHomeworkAIController::AHomeworkAIController()
 {
@@ -29,6 +32,11 @@ void AHomeworkAIController::Tick(float DeltaSeconds)
     ACharacter* Self = Cast<ACharacter>(GetPawn());
     if (!BB || !Self) return;
     APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+    auto* Torch = Player ? Player->FindComponentByClass<UTorchComponent>() : nullptr;
+    const bool Lit = Torch && Torch->Illuminates(Self);
+    const bool Safe = Player && ACampfire::IsSafe(this,Player->GetActorLocation());
+    BB->SetValueAsBool(TEXT("LightThreat"),Lit || Safe);
+    if (Lit) if (auto* Ghost = Cast<AHomeworkAICharacter>(Self)) Ghost->Burn(25.f*DeltaSeconds);
     const float Radius = BB->GetValueAsObject(TEXT("Target")) ? LoseRadius : SightRadius;
     const bool bSeen = IsValid(Player) && FVector::DistSquared(Self->GetActorLocation(), Player->GetActorLocation()) <= FMath::Square(Radius);
     if (bSeen) BB->SetValueAsObject(TEXT("Target"), Player);
@@ -38,9 +46,11 @@ void AHomeworkAIController::Tick(float DeltaSeconds)
 
 AHomeworkAICharacter::AHomeworkAICharacter()
 {
+    PrimaryActorTick.bCanEverTick = true;
     AIControllerClass = AHomeworkAIController::StaticClass();
     AutoPossessAI = EAutoPossessAI::PlacedInWorldOrSpawned;
     GetCapsuleComponent()->InitCapsuleSize(42.f, 96.f);
+    GetCapsuleComponent()->SetCollisionObjectType(ECC_GameTraceChannel1);
     bUseControllerRotationYaw = false;
     GetCharacterMovement()->bOrientRotationToMovement = true;
     GetCharacterMovement()->RotationRate = FRotator(0, 400, 0);
@@ -54,6 +64,32 @@ AHomeworkAICharacter::AHomeworkAICharacter()
     GetMesh()->SetRelativeRotation(FRotator(0, -90, 0));
     GetMesh()->SetAnimInstanceClass(Anim.Class);
     GetMesh()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+}
+
+void AHomeworkAICharacter::BeginPlay()
+{
+    Super::BeginPlay();
+    if (auto* Material=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Night/M_Ghost.M_Ghost")))
+    {
+        GhostMaterial=UMaterialInstanceDynamic::Create(Material,this);
+        for (int32 I=0; I<GetMesh()->GetNumMaterials(); ++I) GetMesh()->SetMaterial(I,GhostMaterial);
+    }
+}
+void AHomeworkAICharacter::Burn(float Amount)
+{
+    if (HP<=0) return;
+    HP=FMath::Max(0.f,HP-Amount);
+    if (GhostMaterial) GhostMaterial->SetScalarParameterValue(TEXT("Damage"),1.f-HP/100.f);
+    if (HP<=0)
+    {
+        if (auto* AI=Cast<AAIController>(GetController())) { AI->StopMovement(); if (AI->GetBrainComponent()) AI->GetBrainComponent()->StopLogic(TEXT("Banished")); }
+        GetCharacterMovement()->DisableMovement(); SetActorEnableCollision(false);
+    }
+}
+void AHomeworkAICharacter::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (HP<=0) { Dissolve=FMath::Min(1.f,Dissolve+DeltaSeconds/2.f); if (GhostMaterial) GhostMaterial->SetScalarParameterValue(TEXT("Dissolve"),Dissolve); if (Dissolve>=1) Destroy(); }
 }
 
 UBTTask_PatrolPoint::UBTTask_PatrolPoint() { NodeName = TEXT("Random reachable point around Home"); }

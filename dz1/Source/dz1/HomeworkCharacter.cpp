@@ -11,9 +11,11 @@
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
 #include "dz1.h"
+#include "TorchComponent.h"
 
 AHomeworkCharacter::AHomeworkCharacter()
 {
+	CreateDefaultSubobject<UTorchComponent>(TEXT("Torch"));
 	// Set size for collision capsule
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 		

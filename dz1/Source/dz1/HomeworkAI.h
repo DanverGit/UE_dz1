@@ -25,6 +25,12 @@ class DZ1_API AHomeworkAICharacter : public ACharacter
     GENERATED_BODY()
 public:
     AHomeworkAICharacter();
+    virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
+    void Burn(float Amount);
+    UPROPERTY(BlueprintReadOnly) float HP = 100.f;
+    UPROPERTY(BlueprintReadOnly) float Dissolve = 0.f;
+    UPROPERTY() TObjectPtr<class UMaterialInstanceDynamic> GhostMaterial;
 };
 
 UCLASS()

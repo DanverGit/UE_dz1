@@ -1,5 +1,6 @@
 #include "BuildHomework2Commandlet.h"
 #include "HomeworkAI.h"
+#include "HomeworkCharacter.h"
 #include "Editor.h"
 #include "FileHelpers.h"
 #include "Kismet2/BlueprintEditorUtils.h"
@@ -7,6 +8,7 @@
 #include "BehaviorTree/BlackboardData.h"
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Object.h"
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Vector.h"
+#include "BehaviorTree/Blackboard/BlackboardKeyType_Bool.h"
 #include "BehaviorTree/Composites/BTComposite_Selector.h"
 #include "BehaviorTree/Composites/BTComposite_Sequence.h"
 #include "BehaviorTree/Tasks/BTTask_MoveTo.h"
@@ -72,6 +74,8 @@ void Box(AVolume* Volume, float X, float Y, float Z)
 }
 }
 
+#include "Homework3Assets.h"
+
 int32 UBuildHomework2Commandlet::Main(const FString& Params)
 {
     if (Params.Contains(TEXT("Verify")))
@@ -90,7 +94,7 @@ int32 UBuildHomework2Commandlet::Main(const FString& Params)
         TestWorld->InitializeActorsForPlay(FURL());
         APlayerController* PC = TestWorld->SpawnActor<APlayerController>();
         PC->SetPlayer(NewObject<ULocalPlayer>(GEngine));
-        ACharacter* Player = TestWorld->SpawnActor<ACharacter>(FVector(-10000,0,110), FRotator::ZeroRotator);
+        ACharacter* Player = TestWorld->SpawnActor<ACharacter>(LoadClass<ACharacter>(nullptr,TEXT("/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter.BP_ThirdPersonCharacter_C")),FVector(-10000,0,110), FRotator::ZeroRotator);
         PC->Possess(Player);
         AHomeworkAICharacter* Bot = nullptr;
         for (TActorIterator<AHomeworkAICharacter> It(TestWorld); It; ++It) { Bot = *It; break; }
@@ -104,6 +108,7 @@ int32 UBuildHomework2Commandlet::Main(const FString& Params)
         TestWorld->GetWorldSettings()->NotifyBeginPlay();
         TestWorld->GetWorldSettings()->NotifyMatchStarted();
         ON_SCOPE_EXIT { TestWorld->EndPlay(EEndPlayReason::Quit); };
+        auto* Torch=Player->FindComponentByClass<UTorchComponent>(); if (!Torch) return 32; Torch->bLit=false; Torch->UpdateLight();
         auto Step = [&](int32 Frames) { for (int32 I=0; I<Frames; ++I) { TestWorld->Tick(LEVELTICK_All, 1.f/30.f); ++GFrameCounter; } };
         AHomeworkAIController* AI = Cast<AHomeworkAIController>(Bot->GetController());
         if (!AI || !AI->GetBlackboardComponent()) return 24;
@@ -138,6 +143,26 @@ int32 UBuildHomework2Commandlet::Main(const FString& Params)
         }
         UE_LOG(LogTemp, Display, TEXT("VERIFY obstacle detours: %d"),Detours);
         if (Detours < 1) return 31;
+        if (!Bot->GhostMaterial || !Torch->Glow || !Torch->Light) return 33;
+        FNavLocation LitPoint;
+        if (!Nav->ProjectPointToNavigation(Bot->GetActorLocation()+FVector(250,0,0),LitPoint,FVector(200,200,300))) return 34;
+        Player->SetActorLocation(LitPoint.Location+FVector(0,0,100)); Torch->Toggle();
+        Step(30);
+        if (Bot->HP>=100 || !AI->GetBlackboardComponent()->GetValueAsBool(TEXT("LightThreat"))) return 35;
+        UE_LOG(LogTemp,Display,TEXT("VERIFY light reaction HP=%.1f fuel=%.1f"),Bot->HP,Torch->Fuel);
+        Torch->Fuel=.05f; Step(4); if (Torch->bLit || Torch->Fuel>0) return 36;
+        ACampfire* Fire=nullptr; int32 Fires=0;
+        for (TActorIterator<ACampfire> It(TestWorld); It; ++It) { Fire=*It; ++Fires; }
+        if (Fires!=3) return 37;
+        Player->SetActorLocation(Fire->GetActorLocation()+FVector(150,0,100));
+        CastChecked<AHomeworkCharacter>(Player)->Interact();
+        if (Torch->Fuel!=60 || !ACampfire::IsSafe(Player,Player->GetActorLocation())) return 38;
+        Step(10); if (!AI->GetBlackboardComponent()->GetValueAsBool(TEXT("LightThreat"))) return 39;
+        FNavLocation Forbidden;
+        if (Nav->ProjectPointToNavigation(Fire->GetActorLocation(),Forbidden,FVector(20,20,200))) return 40;
+        Bot->Burn(100); Step(15); if (Bot->Dissolve<=0 || Bot->IsActorBeingDestroyed()) return 41;
+        Step(60); if (!Bot->IsActorBeingDestroyed()) return 42;
+        UE_LOG(LogTemp,Display,TEXT("HOMEWORK3 VERIFY PASS: light reaction, damage, fuel exhaustion, delegate refill, safe zone exclusion, delayed dissolve destruction."));
         UE_LOG(LogTemp, Display, TEXT("HOMEWORK2 VERIFY PASS: patrol, chase, loss, resumed patrol, NavMesh obstacle detours."));
         return 0;
     }
@@ -151,10 +176,15 @@ int32 UBuildHomework2Commandlet::Main(const FString& Params)
         if (auto* ObjectKey = Cast<UBlackboardKeyType_Object>(Entry.KeyType)) ObjectKey->BaseClass = AActor::StaticClass();
         BB->Keys.Add(Entry);
     }
+    FBlackboardEntry LightKey; LightKey.EntryName=TEXT("LightThreat"); LightKey.KeyType=NewObject<UBlackboardKeyType_Bool>(BB); BB->Keys.Add(LightKey);
     if (!SaveAsset(BB)) return 1;
     UBehaviorTree* Tree = NewObject<UBehaviorTree>(CreatePackage(TEXT("/Game/AI/BT_Patrol")), TEXT("BT_Patrol"), RF_Public | RF_Standalone);
     Tree->BlackboardAsset = BB;
     UBTComposite_Selector* Root = NewObject<UBTComposite_Selector>(Tree); Tree->RootNode = Root;
+    auto* LightWait=NewObject<UBTTask_Wait>(Tree); LightWait->WaitTime=.25f;
+    auto* Threat=NewObject<UBTDecorator_Blackboard>(Tree); Key(Threat,TEXT("LightThreat"));
+    FindFProperty<FByteProperty>(Threat->GetClass(),TEXT("FlowAbortMode"))->SetPropertyValue_InContainer(Threat,EBTFlowAbortMode::Both);
+    FBTCompositeChild LightChild; LightChild.ChildTask=LightWait; LightChild.Decorators.Add(Threat); Root->Children.Add(LightChild);
     UBTTask_MoveTo* Chase = NewObject<UBTTask_MoveTo>(Tree); Key(Chase, TEXT("Target"));
     Chase->AcceptableRadius = 110.f;
     UBTDecorator_Blackboard* Seen = NewObject<UBTDecorator_Blackboard>(Tree); Key(Seen, TEXT("Target"));
@@ -175,7 +205,7 @@ int32 UBuildHomework2Commandlet::Main(const FString& Params)
         if (auto* R = Cast<UBehaviorTreeGraphNode_Root>(N)) { R->BlackboardAsset = BB; R->NodeInstance = BB; }
     Tree->RootNode = Root;
     BTGraph->OnCreated(); BTGraph->Initialize(); BTGraph->UnlockUpdates(); BTGraph->UpdateAsset();
-    check(Tree->RootNode && Tree->RootNode->Children.Num() == 2);
+    check(Tree->RootNode && Tree->RootNode->Children.Num() == 3);
     if (!SaveAsset(Tree)) return 2;
 
     UPCGGraph* Graph = NewObject<UPCGGraph>(CreatePackage(TEXT("/Game/AI/PCG_Obstacles")), TEXT("PCG_Obstacles"), RF_Public | RF_Standalone);
@@ -219,6 +249,9 @@ int32 UBuildHomework2Commandlet::Main(const FString& Params)
     { TArray<UInstancedStaticMeshComponent*> Components; It->GetComponents(Components); for (auto* Component : Components) Count += Component->GetInstanceCount(); }
     UE_LOG(LogTemp, Display, TEXT("HOMEWORK2 PCG generated %d obstacles"), Count);
     if (Count < 20) return 4;
+    UMaterial* GhostMaterial=NightMaterial(true); UMaterial* FireMaterial=NightMaterial(false);
+    if (!SaveAsset(GhostMaterial) || !SaveAsset(FireMaterial)) return 7;
+    NightLevel(World,FireMaterial);
     UNavigationSystemV1* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
     if (!Nav) return 5;
     UNavigationSystemV1::SetNavigationAutoUpdateEnabled(true, Nav);
